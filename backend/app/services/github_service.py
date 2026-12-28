@@ -1,4 +1,4 @@
-
+from concurrent.futures import ThreadPoolExecutor
 from backend.app.services.code_analyzer import analyze_python_file
 from pathlib import Path    # Path --> Used to identify file extensions and work with paths.
 from urllib.parse import quote    # quote --> used to URL-encode the default branch name when constructing the GitHub API endpoint.(For example, a branch name containing special characters or slashes needs proper URL).
@@ -331,13 +331,11 @@ def analyze_repository_source(url: str):
         "build"
     }
 
-    analyzed_files = []
-
-    skipped_files = []
-
     max_files = 30
-
     max_file_size = 200000
+
+    selected_files = []
+    skipped_files = []
 
     for item in tree_data["tree"]:
 
@@ -366,12 +364,22 @@ def analyze_repository_source(url: str):
             })
             continue
 
-        if len(analyzed_files) >= max_files:
+        if len(selected_files) >= max_files:
             skipped_files.append({
                 "file": file_path,
                 "reason": "Maximum file analysis limit reached"
             })
             continue
+
+        selected_files.append({
+            "path": file_path,
+            "extension": extension
+        })
+
+    def analyze_file(file_info):
+
+        file_path = file_info["path"]
+        extension = file_info["extension"]
 
         encoded_path = quote(file_path, safe="/")
 
@@ -384,17 +392,16 @@ def analyze_repository_source(url: str):
 
             file_response = requests.get(
                 raw_url,
-                timeout=15
+                timeout=10
             )
 
             file_response.raise_for_status()
 
             if len(file_response.content) > max_file_size:
-                skipped_files.append({
+                return None, {
                     "file": file_path,
                     "reason": "Downloaded file exceeds size limit"
-                })
-                continue
+                }
 
             source_code = file_response.content.decode("utf-8")
 
@@ -415,17 +422,34 @@ def analyze_repository_source(url: str):
                     "message": "Detailed language-specific analysis not implemented yet."
                 }
 
-            analyzed_files.append(analysis)
+            return analysis, None
 
         except (
             requests.RequestException,
             UnicodeDecodeError
         ) as error:
 
-            skipped_files.append({
+            return None, {
                 "file": file_path,
                 "reason": str(error)
-            })
+            }
+
+    analyzed_files = []
+
+    with ThreadPoolExecutor(max_workers=8) as executor:
+
+        results = executor.map(
+            analyze_file,
+            selected_files
+        )
+
+        for analysis, error in results:
+
+            if analysis is not None:
+                analyzed_files.append(analysis)
+
+            if error is not None:
+                skipped_files.append(error)
 
     return {
         "repository": repository_data["full_name"],
