@@ -1,3 +1,4 @@
+import time
 from concurrent.futures import ThreadPoolExecutor
 from backend.app.services.code_analyzer import analyze_python_file
 from pathlib import Path    # Path --> Used to identify file extensions and work with paths.
@@ -142,7 +143,7 @@ def get_repository_tree(url: str):
         f"{repository_endpoint}/git/trees/{encoded_branch}"
     )
 
-    tree_response = requests.get(
+    tree_response=requests.get(
         tree_endpoint,
         headers=headers,
         params={"recursive": "1"},
@@ -247,19 +248,25 @@ def get_repository_tree(url: str):
 
 def analyze_repository_source(url: str):
 
+    total_start=time.perf_counter()
+
     owner, repo = extract_repository_details(url)
 
     headers = {
         "Accept": "application/vnd.github+json"
     }
 
-    repository_endpoint = f"{GITHUB_API}/repos/{owner}/{repo}"
+    repository_endpoint=f"{GITHUB_API}/repos/{owner}/{repo}"
 
-    response = requests.get(
+    repository_start=time.perf_counter()
+
+    response=requests.get(
         repository_endpoint,
         headers=headers,
         timeout=15
     )
+
+    print(f"Repository information: "f"{time.perf_counter()-repository_start:.2f} seconds")
 
     if response.status_code == 404:
         raise HTTPException(
@@ -287,6 +294,8 @@ def analyze_repository_source(url: str):
         f"{repository_endpoint}/git/trees/{quote(default_branch, safe='')}"
     )
 
+    tree_start=time.perf_counter()
+
     tree_response = requests.get(
         tree_endpoint,
         headers=headers,
@@ -294,13 +303,26 @@ def analyze_repository_source(url: str):
         timeout=30
     )
 
+    print(f"Repository tree: "f"{time.perf_counter()-tree_start:.2f} seconds")
+
     if not tree_response.ok:
         raise HTTPException(
             status_code=502,
             detail="Unable to retrieve repository tree."
         )
 
+    json_start = time.perf_counter()
+
     tree_data = tree_response.json()
+
+    print(
+    f"Tree JSON parsing: "
+    f"{time.perf_counter() - json_start:.2f} seconds"
+    )
+
+    print(
+    f"Total tree entries: {len(tree_data['tree'])}"
+    )    
 
     if tree_data.get("truncated"):
         raise HTTPException(
@@ -336,6 +358,8 @@ def analyze_repository_source(url: str):
 
     selected_files = []
     skipped_files = []
+
+    selection_start = time.perf_counter()    
 
     for item in tree_data["tree"]:
 
@@ -375,6 +399,11 @@ def analyze_repository_source(url: str):
             "path": file_path,
             "extension": extension
         })
+
+    print(f"File selection: "f"{time.perf_counter()-selection_start:.2f} seconds")
+
+    print(f"Selected files: {len(selected_files)}")
+    print(f"Skipped files: {len(skipped_files)}")
 
     def analyze_file(file_info):
 
@@ -436,9 +465,11 @@ def analyze_repository_source(url: str):
 
     analyzed_files = []
 
+    file_analysis_start=time.perf_counter()
+
     with ThreadPoolExecutor(max_workers=8) as executor:
 
-        results = executor.map(
+        results=executor.map(
             analyze_file,
             selected_files
         )
@@ -451,6 +482,10 @@ def analyze_repository_source(url: str):
             if error is not None:
                 skipped_files.append(error)
 
+    print(f"File fetching and analysis: "f"{time.perf_counter()-file_analysis_start:.2f} seconds")   
+
+    print(f"Total execution time: "f"{time.perf_counter()-total_start:.2f} seconds")
+    
     return {
         "repository": repository_data["full_name"],
         "default_branch": default_branch,
